@@ -1,0 +1,264 @@
+-- Employee Management Database (PostgreSQL)
+-- Schema: departments, employees, salaries, attendance, performance_reviews
+-- Includes: tables, constraints, indexes, sample data, functions, views, and sample queries
+
+-- 1. CREATE DATABASE (run as superuser if needed)
+-- CREATE DATABASE employee_mgmt;
+-- \c employee_mgmt;
+
+-- 2. Enable extensions (if needed)
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+
+-- 3. Schema creation
+CREATE SCHEMA IF NOT EXISTS hr;
+SET search_path = hr, public;
+
+-- 4. Departments table
+CREATE TABLE hr.departments (
+    department_id SERIAL PRIMARY KEY,
+    name VARCHAR(100) NOT NULL UNIQUE,
+    location VARCHAR(100),
+    manager_employee_id INT NULL -- FK to employees (added later with ALTER)
+);
+
+-- 5. Employees table
+CREATE TYPE hr.employment_status AS ENUM ('active','on_leave','resigned','terminated');
+
+CREATE TABLE hr.employees (
+    employee_id SERIAL PRIMARY KEY,
+    emp_uuid UUID DEFAULT uuid_generate_v4(),
+    first_name VARCHAR(100) NOT NULL,
+    last_name VARCHAR(100) NOT NULL,
+    email VARCHAR(255) UNIQUE NOT NULL,
+    phone VARCHAR(20),
+    hire_date DATE NOT NULL DEFAULT CURRENT_DATE,
+    department_id INT REFERENCES hr.departments(department_id) ON DELETE SET NULL,
+    job_title VARCHAR(100),
+    status hr.employment_status DEFAULT 'active',
+    date_of_birth DATE,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Trigger to update updated_at
+CREATE OR REPLACE FUNCTION hr.update_timestamp()
+RETURNS TRIGGER AS $$
+BEGIN
+    NEW.updated_at = NOW();
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER trg_update_employee_timestamp
+BEFORE UPDATE ON hr.employees
+FOR EACH ROW EXECUTE FUNCTION hr.update_timestamp();
+
+-- 6. Salaries table (history of salary changes)
+CREATE TABLE hr.salaries (
+    salary_id SERIAL PRIMARY KEY,
+    employee_id INT REFERENCES hr.employees(employee_id) ON DELETE CASCADE,
+    base_salary NUMERIC(12,2) NOT NULL CHECK (base_salary >= 0),
+    bonus NUMERIC(12,2) DEFAULT 0 CHECK (bonus >= 0),
+    effective_from DATE NOT NULL DEFAULT CURRENT_DATE,
+    effective_to DATE NULL,
+    changed_by INT NULL,
+    changed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Ensure only one open salary per employee (effective_to is NULL)
+CREATE UNIQUE INDEX ux_salaries_current ON hr.salaries(employee_id) WHERE (effective_to IS NULL);
+
+-- 7. Attendance table
+CREATE TYPE hr.attendance_status AS ENUM ('present','absent','half_day','remote','holiday');
+
+CREATE TABLE hr.attendance (
+    attendance_id SERIAL PRIMARY KEY,
+    employee_id INT REFERENCES hr.employees(employee_id) ON DELETE CASCADE,
+    attend_date DATE NOT NULL,
+    status hr.attendance_status NOT NULL DEFAULT 'present',
+    checkin_time TIME NULL,
+    checkout_time TIME NULL,
+    hours_worked NUMERIC(5,2) GENERATED ALWAYS AS (
+        CASE
+            WHEN checkin_time IS NULL OR checkout_time IS NULL THEN 0
+            ELSE EXTRACT(EPOCH FROM (checkout_time - checkin_time))/3600
+        END
+    ) STORED,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(employee_id, attend_date)
+);
+
+-- 8. Performance reviews table
+CREATE TABLE hr.performance_reviews (
+    review_id SERIAL PRIMARY KEY,
+    employee_id INT REFERENCES hr.employees(employee_id) ON DELETE CASCADE,
+    reviewer_id INT REFERENCES hr.employees(employee_id) ON DELETE SET NULL,
+    review_date DATE NOT NULL DEFAULT CURRENT_DATE,
+    rating INT CHECK (rating BETWEEN 1 AND 5),
+    strengths TEXT,
+    improvements TEXT,
+    goals TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 9. Indexing for common queries
+CREATE INDEX idx_employees_dept ON hr.employees(department_id);
+CREATE INDEX idx_attendance_date ON hr.attendance(attend_date);
+CREATE INDEX idx_salaries_emp ON hr.salaries(employee_id);
+CREATE INDEX idx_reviews_emp ON hr.performance_reviews(employee_id);
+
+-- 10. Back-reference: set department manager FK
+ALTER TABLE hr.departments
+    ADD CONSTRAINT fk_dept_manager
+    FOREIGN KEY (manager_employee_id)
+    REFERENCES hr.employees(employee_id)
+    ON DELETE SET NULL;
+
+-- 11. Sample data (departments, employees, salaries)
+INSERT INTO hr.departments (name, location) VALUES
+('Engineering','Hyderabad'),
+('HR','Hyderabad'),
+('Sales','Mumbai'),
+('Finance','Bengaluru');
+
+INSERT INTO hr.employees (first_name,last_name,email,phone,hire_date,department_id,job_title,date_of_birth)
+VALUES
+('Amit','Kumar','amit.kumar@example.com','+91-9000000001','2021-05-10',1,'Software Engineer','1995-03-12'),
+('Priya','Reddy','priya.reddy@example.com','+91-9000000002','2019-02-01',1,'Senior Engineer','1992-07-22'),
+('Ramesh','Gupta','ramesh.gupta@example.com','+91-9000000003','2020-11-15',2,'HR Executive','1990-12-05'),
+('Sneha','Sharma','sneha.sharma@example.com','+91-9000000004','2018-08-20',3,'Sales Manager','1988-09-30');
+
+-- Assign a manager (example)
+UPDATE hr.departments SET manager_employee_id = 2 WHERE department_id = 1; -- Priya manages Engineering
+
+-- Insert salary records
+INSERT INTO hr.salaries (employee_id, base_salary, bonus, effective_from) VALUES
+(1, 50000, 2000, '2023-01-01'),
+(2, 90000, 5000, '2022-06-01'),
+(3, 40000, 1000, '2021-01-01'),
+(4, 80000, 4000, '2020-01-01');
+
+-- 12. Sample attendance
+INSERT INTO hr.attendance (employee_id, attend_date, status, checkin_time, checkout_time)
+VALUES
+(1, '2025-11-10', 'present', '09:10:00','18:05:00'),
+(1, '2025-11-11', 'present', '09:05:00','18:15:00'),
+(2, '2025-11-10', 'remote', '09:00:00','17:30:00'),
+(3, '2025-11-10', 'present', '10:00:00','18:00:00'),
+(4, '2025-11-10', 'absent', NULL, NULL);
+
+-- 13. Sample performance reviews
+INSERT INTO hr.performance_reviews (employee_id, reviewer_id, review_date, rating, strengths, improvements, goals)
+VALUES
+(1,2,'2025-06-30',4,'Problem solving, teamwork','Time management','Lead a small module'),
+(2,3,'2025-06-30',5,'Leadership, mentoring','Delegation','Architect a service'),
+(3,2,'2025-06-30',3,'Employee relations','Reporting accuracy','Improve HR metrics'),
+(4,2,'2025-06-30',4,'Sales strategy','CRM usage','Increase quarterly revenue');
+
+-- 14. Functions / Procedures
+-- 14.1 Mark attendance (insert or update)
+CREATE OR REPLACE FUNCTION hr.mark_attendance(p_employee_id INT, p_date DATE, p_status hr.attendance_status, p_checkin TIME DEFAULT NULL, p_checkout TIME DEFAULT NULL)
+RETURNS VOID AS $$
+BEGIN
+    INSERT INTO hr.attendance(employee_id, attend_date, status, checkin_time, checkout_time)
+    VALUES (p_employee_id, p_date, p_status, p_checkin, p_checkout)
+    ON CONFLICT (employee_id, attend_date)
+    DO UPDATE SET status = EXCLUDED.status, checkin_time = EXCLUDED.checkin_time, checkout_time = EXCLUDED.checkout_time, created_at = NOW();
+END;
+$$ LANGUAGE plpgsql;
+
+-- 14.2 End current salary and add a new salary (raise/promotion)
+CREATE OR REPLACE FUNCTION hr.update_salary(p_employee_id INT, p_new_base NUMERIC, p_new_bonus NUMERIC DEFAULT 0, p_changed_by INT DEFAULT NULL)
+RETURNS VOID AS $$
+DECLARE
+    v_today DATE := CURRENT_DATE;
+BEGIN
+    -- Close existing current salary
+    UPDATE hr.salaries SET effective_to = v_today - INTERVAL '1 day'
+    WHERE employee_id = p_employee_id AND effective_to IS NULL;
+
+    -- Insert new salary
+    INSERT INTO hr.salaries(employee_id, base_salary, bonus, effective_from, changed_by)
+    VALUES (p_employee_id, p_new_base, p_new_bonus, v_today, p_changed_by);
+END;
+$$ LANGUAGE plpgsql;
+
+-- 14.3 Calculate monthly payroll for a given month (simple example)
+CREATE OR REPLACE FUNCTION hr.calculate_monthly_payroll(p_year INT, p_month INT)
+RETURNS TABLE(employee_id INT, name TEXT, base_salary NUMERIC, bonus NUMERIC, days_present INT, days_in_month INT, payable NUMERIC) AS $$
+DECLARE
+    v_from DATE := make_date(p_year, p_month, 1);
+    v_to DATE := (v_from + INTERVAL '1 month' - INTERVAL '1 day')::DATE;
+BEGIN
+    RETURN QUERY
+    SELECT e.employee_id,
+           (e.first_name || ' ' || e.last_name) AS name,
+           s.base_salary,
+           s.bonus,
+           COALESCE(SUM(CASE WHEN a.status IN ('present','remote','half_day') THEN 1 ELSE 0 END),0) AS days_present,
+           (EXTRACT(DAY FROM v_to))::INT AS days_in_month,
+           -- prorate salary by presence (very simplified)
+           ROUND((s.base_salary + s.bonus) * (COALESCE(SUM(CASE WHEN a.status IN ('present','remote','half_day') THEN 1 ELSE 0 END),0)::NUMERIC / (EXTRACT(DAY FROM v_to))::NUMERIC),2) AS payable
+    FROM hr.employees e
+    JOIN hr.salaries s ON s.employee_id = e.employee_id AND s.effective_to IS NULL
+    LEFT JOIN hr.attendance a ON a.employee_id = e.employee_id AND a.attend_date BETWEEN v_from AND v_to
+    WHERE e.status = 'active'
+    GROUP BY e.employee_id, e.first_name, e.last_name, s.base_salary, s.bonus;
+END;
+$$ LANGUAGE plpgsql;
+
+-- 15. Views for common reports
+-- 15.1 Department salary summary (current salaries)
+CREATE OR REPLACE VIEW hr.v_department_salary_summary AS
+SELECT d.department_id, d.name AS department_name, COUNT(e.employee_id) AS headcount,
+       ROUND(AVG(s.base_salary),2) AS avg_base_salary, SUM(s.base_salary) AS total_base_salary
+FROM hr.departments d
+LEFT JOIN hr.employees e ON e.department_id = d.department_id AND e.status = 'active'
+LEFT JOIN hr.salaries s ON s.employee_id = e.employee_id AND s.effective_to IS NULL
+GROUP BY d.department_id, d.name;
+
+-- 15.2 Monthly attendance summary (per employee)
+CREATE OR REPLACE VIEW hr.v_monthly_attendance AS
+SELECT e.employee_id, (e.first_name || ' ' || e.last_name) AS employee_name,
+       date_trunc('month', a.attend_date)::date AS month,
+       COUNT(*) FILTER (WHERE a.status = 'present') AS present_days,
+       COUNT(*) FILTER (WHERE a.status = 'remote') AS remote_days,
+       COUNT(*) FILTER (WHERE a.status = 'absent') AS absent_days,
+       COUNT(*) AS total_records
+FROM hr.employees e
+LEFT JOIN hr.attendance a ON a.employee_id = e.employee_id
+GROUP BY e.employee_id, employee_name, month
+ORDER BY e.employee_id, month DESC;
+
+-- 15.3 Employee performance overview
+CREATE OR REPLACE VIEW hr.v_employee_performance AS
+SELECT e.employee_id, (e.first_name || ' ' || e.last_name) AS employee_name,
+       AVG(pr.rating) AS avg_rating, COUNT(pr.review_id) AS reviews_count, MAX(pr.review_date) AS last_review
+FROM hr.employees e
+LEFT JOIN hr.performance_reviews pr ON pr.employee_id = e.employee_id
+GROUP BY e.employee_id, employee_name;
+
+-- 16. Sample queries (examples you can run)
+-- 16.1 Get department headcounts and avg salary
+-- SELECT * FROM hr.v_department_salary_summary;
+
+-- 16.2 Get payroll for November 2025
+-- SELECT * FROM hr.calculate_monthly_payroll(2025,11);
+
+-- 16.3 Get employees with low performance (avg rating < 3)
+-- SELECT * FROM hr.v_employee_performance WHERE avg_rating < 3;
+
+-- 16.4 Get attendance for employee 1 in Nov 2025
+-- SELECT * FROM hr.attendance WHERE employee_id = 1 AND attend_date BETWEEN '2025-11-01' AND '2025-11-30';
+
+-- 16.5 Promote employee 1: update salary
+-- SELECT hr.update_salary(1, 60000, 2500, 2);
+
+-- 17. Security / best practices notes (comments only)
+-- * In production, manage roles and privileges: create role hr_admin, hr_viewer, etc.
+-- * Use parameterized queries in application code.
+-- * Consider partitioning the attendance table by range (attend_date) if very large.
+-- * Archive old salary and attendance data into history tables if needed.
+-- * Add auditing triggers if compliance requires.
+
+-- End of file
